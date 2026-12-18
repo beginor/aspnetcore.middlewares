@@ -9,7 +9,7 @@ namespace Beginor.AspNetCore.Middlewares.CustomHeader;
 
 public class CustomHeaderMiddleware {
     private readonly RequestDelegate next;
-    private IEnumerable<CustomHeaderRule> headerRules;
+    private IReadOnlyList<CustomHeaderRule> headerRules;
 
     public CustomHeaderMiddleware(
         RequestDelegate next,
@@ -21,7 +21,7 @@ public class CustomHeaderMiddleware {
         }
         this.headerRules = BuildRules(monitor.Get(Consts.OptionsName));
         monitor.OnChange(newValue => {
-            this.headerRules = BuildRules(monitor.Get(Consts.OptionsName));
+            this.headerRules = BuildRules(newValue ?? monitor.Get(Consts.OptionsName));
         });
     }
 
@@ -37,7 +37,7 @@ public class CustomHeaderMiddleware {
             var rules = headerRules.Where(r => r.Pattern.IsMatch(reqPath));
             foreach (var rule in rules) {
                 foreach (var pair in rule.Headers) {
-                    if (string.IsNullOrEmpty(pair.Value) && res.Headers.ContainsKey(pair.Key)) {
+                    if (string.IsNullOrEmpty(pair.Value)) {
                         res.Headers.Remove(pair.Key);
                     }
                     else {
@@ -50,9 +50,8 @@ public class CustomHeaderMiddleware {
         return next(context);
     }
 
-    private IEnumerable<CustomHeaderRule> BuildRules(Dictionary<string, Dictionary<string, string>> dict) {
-        var keys = dict.Keys;
-        return keys.Select(key => new CustomHeaderRule(key, dict[key]));
+    private static IReadOnlyList<CustomHeaderRule> BuildRules(Dictionary<string, Dictionary<string, string>> dict) {
+        return dict.Select(pair => new CustomHeaderRule(pair.Key, pair.Value)).ToList();
     }
 
 }

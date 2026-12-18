@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -17,7 +16,7 @@ public class SpaFailbackMiddleware {
     private readonly RequestDelegate next;
     private readonly IWebHostEnvironment env;
     private readonly ILogger<SpaFailbackMiddleware> logger;
-    private IEnumerable<SpaFailbackRule> failbackRules;
+    private IReadOnlyList<SpaFailbackRule> failbackRules;
 
     public SpaFailbackMiddleware(
         RequestDelegate next,
@@ -29,8 +28,8 @@ public class SpaFailbackMiddleware {
         this.env = env ?? throw new ArgumentNullException(nameof(env));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         this.failbackRules = BuildFailbackRules(monitor.Get(Consts.OptionsName));
-        monitor.OnChange(_ => {
-            this.failbackRules = BuildFailbackRules(monitor.Get(Consts.OptionsName));
+        monitor.OnChange(newValue => {
+            this.failbackRules = BuildFailbackRules(newValue ?? monitor.Get(Consts.OptionsName));
         });
     }
 
@@ -38,6 +37,9 @@ public class SpaFailbackMiddleware {
         var request = context.Request;
         var reqPath = request.Path.ToString();
         if (request.IsAjaxRequest()) {
+            return next(context);
+        }
+        if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)) {
             return next(context);
         }
         if (string.IsNullOrEmpty(reqPath)) {
@@ -56,12 +58,11 @@ public class SpaFailbackMiddleware {
             return next(context);
         }
         request.Path = failbackRule.Failback;
-        logger.LogInformation($"SpaFailback: {reqPath} -> {failbackRule.Failback}");
+        logger.LogInformation("SpaFailback: {RequestPath} -> {FailbackPath}", reqPath, failbackRule.Failback);
         return next(context);
     }
 
-    private IEnumerable<SpaFailbackRule> BuildFailbackRules(Dictionary<string, string> dict) {
-        var keys = dict.Keys;
-        return keys.Select(key => new SpaFailbackRule(key, dict[key]));
+    private static IReadOnlyList<SpaFailbackRule> BuildFailbackRules(Dictionary<string, string> dict) {
+        return dict.Select(pair => new SpaFailbackRule(pair.Key, pair.Value)).ToList();
     }
 }

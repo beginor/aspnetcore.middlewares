@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Buffers;
 using System.Linq;
 using System.IO;
 using System.Threading.Tasks;
@@ -42,44 +43,81 @@ public class GzipStaticMiddleware {
         var fileInfo = fileProvider.GetFileInfo(reqPath);
         if (fileInfo.IsDirectory) {
             await next(context);
+            return;
         }
         var zipFileInfo = fileProvider.GetFileInfo(reqPath + ".gz");
         if (!zipFileInfo.Exists) {
             await next(context);
             return;
         }
-        if (!req.GetTypedHeaders().AcceptEncoding.Any(e => e.Value.Equals("gzip", StringComparison.OrdinalIgnoreCase))) {
+        if (!AcceptsGzip(req)) {
             await next(context);
             return;
         }
-        logger.LogInformation($"Handle request for {fileInfo.PhysicalPath} with {zipFileInfo.PhysicalPath}");
-        var fileTime = zipFileInfo.LastModified.ToFileTime().ToString("X");
-        var etag = req.Headers.IfNoneMatch.ToString();
+        logger.LogInformation("Handle request for {FilePath} with {GzipFilePath}", fileInfo.PhysicalPath, zipFileInfo.PhysicalPath);
+        var etag = "\"" + zipFileInfo.LastModified.UtcDateTime.ToFileTimeUtc().ToString("X") + "\"";
         var res = context.Response;
+        res.Headers.Vary = "Accept-Encoding";
         // check for etag;
-        if (fileTime.Equals(etag, StringComparison.Ordinal)) {
+        if (IsEtagMatched(req.Headers.IfNoneMatch.ToString(), etag)) {
             logger.LogInformation("ETag match, return 304.");
             res.StatusCode = StatusCodes.Status304NotModified;
+            res.Headers.ETag = etag;
             await res.CompleteAsync();
             return;
         }
         res.StatusCode = StatusCodes.Status200OK;
         res.Headers.ContentLength = zipFileInfo.Length;
         res.Headers.CacheControl = "no-cache";
-        res.Headers.ETag = fileTime;
+        res.Headers.ETag = etag;
         res.ContentType = "application/octet-stream";
         if (contentTypeProvider.TryGetContentType(reqPath, out var contentType)) {
             res.ContentType = contentType;
         }
         res.Headers.ContentEncoding = "gzip";
         await using var stream = zipFileInfo.CreateReadStream();
-        var buffer = new byte[1024];
-        int readed;
-        while ((readed = await stream.ReadAsync(buffer, 0, 1024)) > 0) {
-            await res.Body.WriteAsync(buffer, 0, readed);
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try {
+            int readed;
+            while ((readed = await stream.ReadAsync(buffer, 0, buffer.Length)) > 0) {
+                await res.Body.WriteAsync(buffer, 0, readed);
+            }
+        }
+        finally {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
         await res.CompleteAsync();
         logger.LogInformation("Return 200 with gzip encoding.");
+    }
+
+    private static bool AcceptsGzip(HttpRequest req) {
+        return req.GetTypedHeaders().AcceptEncoding.Any(e => {
+            var quality = e.Quality ?? 1.0;
+            if (quality <= 0) {
+                return false;
+            }
+            return e.Value.Equals("gzip", StringComparison.OrdinalIgnoreCase)
+                || e.Value.Equals("*", StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    private static bool IsEtagMatched(string ifNoneMatch, string etag) {
+        if (string.IsNullOrWhiteSpace(ifNoneMatch)) {
+            return false;
+        }
+        foreach (var item in ifNoneMatch.Split(',')) {
+            var tag = item.Trim();
+            if (tag == "*") {
+                return true;
+            }
+            if (tag.StartsWith("W/", StringComparison.OrdinalIgnoreCase)) {
+                tag = tag.Substring(2);
+            }
+            if (tag.Equals(etag, StringComparison.Ordinal)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string GetExtension(string path) {

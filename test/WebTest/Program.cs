@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 
-var webAppOpts = new WebApplicationOptions { };
 var builder = WebApplication.CreateBuilder();
 
 // Add services to the container.
