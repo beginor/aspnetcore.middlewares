@@ -57,7 +57,7 @@ public class GzipStaticMiddleware {
         logger.LogInformation("Handle request for {FilePath} with {GzipFilePath}", fileInfo.PhysicalPath, zipFileInfo.PhysicalPath);
         var etag = "\"" + zipFileInfo.LastModified.UtcDateTime.ToFileTimeUtc().ToString("X") + "\"";
         var res = context.Response;
-        res.Headers.Vary = "Accept-Encoding";
+        res.Headers.Append("Vary", "Accept-Encoding");
         // check for etag;
         if (IsEtagMatched(req.Headers.IfNoneMatch.ToString(), etag)) {
             logger.LogInformation("ETag match, return 304.");
@@ -91,14 +91,14 @@ public class GzipStaticMiddleware {
     }
 
     private static bool AcceptsGzip(HttpRequest req) {
-        return req.GetTypedHeaders().AcceptEncoding.Any(e => {
-            var quality = e.Quality ?? 1.0;
-            if (quality <= 0) {
-                return false;
-            }
-            return e.Value.Equals("gzip", StringComparison.OrdinalIgnoreCase)
-                || e.Value.Equals("*", StringComparison.OrdinalIgnoreCase);
-        });
+        var encodings = req.GetTypedHeaders().AcceptEncoding;
+        // An explicit "gzip" entry takes precedence over the wildcard "*".
+        var gzip = encodings.FirstOrDefault(e => e.Value.Equals("gzip", StringComparison.OrdinalIgnoreCase));
+        if (gzip != null) {
+            return (gzip.Quality ?? 1.0) > 0;
+        }
+        var wildcard = encodings.FirstOrDefault(e => e.Value.Equals("*", StringComparison.OrdinalIgnoreCase));
+        return wildcard != null && (wildcard.Quality ?? 1.0) > 0;
     }
 
     private static bool IsEtagMatched(string ifNoneMatch, string etag) {
